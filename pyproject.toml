@@ -3,38 +3,49 @@ requires = ["hatchling>=1.17"]
 build-backend = "hatchling.build"
 
 [project]
-name = "telegram-bot-agents"
-version = "0.2.1"
-description = "Telegram bot with agents LLM integration"
+name = "telegram-agent"
+version = "0.3.0"
+description = "Production Telegram bot with agents LLM integration"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.104.0",
     "uvicorn>=0.24.0",
     "pydantic>=2.5.0",
+    "pydantic-settings>=2.10.1",
     "httpx>=0.25.0",
     "python-telegram-bot>=20.6",
+    "python-dotenv>=1.1.1",
     "agents",
-    "pydantic-settings>=2.10.1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.4.1",
+    "pytest-asyncio>=1.1.0", 
     "pytest-cov>=6.2.1",
     "pytest-html>=4.1.1",
     "ruff>=0.12.11",
+    "typer>=0.12.0",
+    "rich>=13.0.0",
 ]
 
-
+smee = [
+    "typer>=0.12.0",
+    "requests>=2.31.0",
+    "requests-sse>=0.1.0",
+    "rich>=13.0.0",
+]
 
 [tool.uv.sources]
 agents = { git = "https://github.com/Bullish-Design/agents.git" }
 
 [project.scripts]
-runner = "telegram_agent.main:run"
+telegram-bot = "telegram_agent.main:run"
+telegram-launcher = "telegram_agent.telegram_launcher:main"
+telegram-smee = "telegram_agent.telegram_smee_fixed:app"
 
-
-# Agents configuration
+# Agents library configuration
 [tool.agents]
 
 [tool.agents.directories]
@@ -44,8 +55,8 @@ logs = "logs"
 
 [tool.agents.llm]
 provider = "openai"
-model = "gpt-4o-mini"
-max_tokens = 2000
+model = "gpt-5-mini"
+max_tokens = 200
 temperature = 0.7
 
 [tool.agents.files]
@@ -55,23 +66,26 @@ encoding = "utf-8"
 # Telegram bot specific configuration
 [tool.agents.telegram]
 provider = "openai"
-model = "gpt-4o-mini"
-monitored_folders = ["important", "alerts", "urgent"]
+model = "gpt-5-mini"
+monitored_folders = ["important", "alerts", "urgent", "ideas","projects"]
 log_file = "telegram_messages.jsonl"
-response_templates = { default = "Message received and logged.", important = "Important message flagged for priority processing.", alerts = "Alert received. Taking immediate action."}
+
+[tool.agents.telegram.response_templates]
+default = "Message received and logged."
+important = "Important message flagged for priority processing."
+alerts = "Alert received. Taking immediate action."
+emergency = "EMERGENCY: Critical alert detected. Responding now."
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/telegram_agent", "src/examples", "src/scripts"]
+packages = ["src/telegram_agent"]
 
 [tool.pytest.ini_options]
-addopts = "-q"
-#addopts = ["--import-mode=importlib", "-q"]
-testpaths = ["src/tests"]
+addopts = "-q --tb=short"
+testpaths = ["tests"]
 log_cli = true
 log_cli_level = "INFO"
 log_cli_format = "%(asctime)s [%(levelname)8s] %(message)s (%(filename)s:%(lineno)s)"
 log_cli_date_format = "%Y-%m-%d %H:%M:%S"
-
 asyncio_mode = "auto"
 python_files = "test_*.py"
 python_classes = "Test*"
@@ -79,10 +93,29 @@ python_functions = "test_*"
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::UserWarning",
-    "ignore::pytest.PytestCollectionWarning:cannot collect test class.*because it has a __init__ constructor.*",
 ]
 
-[dependency-groups]
-dev = [
-    "pytest-asyncio>=1.1.0",
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
 ]
+ignore = [
+    "E501",  # line too long (handled by line-length)
+    "B008",  # do not perform function calls in argument defaults
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"

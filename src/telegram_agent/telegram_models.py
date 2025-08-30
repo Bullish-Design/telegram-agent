@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
+import time
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 from pydantic import (
@@ -16,15 +16,10 @@ from pydantic import (
     Field,
     computed_field,
     field_validator,
-    model_validator,
     ConfigDict,
 )
 from pydantic_settings import BaseSettings
 from telegram import Bot
-
-
-from agents.core.config import config_manager
-from agents.core.llm_runner import LLMRunner
 
 
 class ChatType(str, Enum):
@@ -43,6 +38,9 @@ class MessageFolder(str, Enum):
     ALERTS = "alerts"
     URGENT = "urgent"
     EMERGENCY = "emergency"
+    # IDEAS = "ideas"
+    # PROJECTS = "projects"
+    # RESEARCH = "research"
 
 
 class ResponseTone(str, Enum):
@@ -52,6 +50,7 @@ class ResponseTone(str, Enum):
     FRIENDLY = "friendly"
     URGENT = "urgent"
     CASUAL = "casual"
+    CONCISE = "concise"
 
 
 class Priority(str, Enum):
@@ -66,20 +65,14 @@ class Priority(str, Enum):
 class TelegramBotConfig(BaseSettings):
     """Telegram bot configuration using Pydantic BaseSettings."""
 
-    model_config = ConfigDict(
-        env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore"
-    )
+    model_config = ConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore")
 
     # Telegram configuration
     telegram_token: str = Field(description="Telegram bot API token from BotFather")
-    webhook_url: str = Field(
-        description="Base URL for webhook endpoint (HTTPS required)"
-    )
+    webhook_url: str = Field(description="Base URL for webhook endpoint (HTTPS required)")
 
     # File paths
-    log_file: Path = Field(
-        default=Path("telegram_messages.jsonl"), description="Path to message log file"
-    )
+    log_file: Path = Field(default=Path("telegram_messages.jsonl"), description="Path to message log file")
 
     # Bot behavior
     monitored_folders: set[MessageFolder] = Field(
@@ -89,7 +82,7 @@ class TelegramBotConfig(BaseSettings):
 
     # LLM configuration
     llm_provider: str = Field(default="openai", description="LLM provider")
-    llm_model: str = Field(default="gpt-4o-mini", description="LLM model name")
+    llm_model: str = Field(default="gpt-5-mini", description="LLM model name")
     llm_max_tokens: int = Field(default=200, ge=50, le=1000)
     llm_temperature: float = Field(default=0.7, ge=0.0, le=2.0)
 
@@ -106,9 +99,11 @@ class TelegramBotConfig(BaseSettings):
     @field_validator("webhook_url")
     @classmethod
     def validate_webhook_url(cls, v: str) -> str:
-        """Ensure webhook URL is HTTPS."""
+        """Ensure webhook URL is HTTPS for production."""
+        if v.startswith("http://localhost") or v.startswith("http://127.0.0.1"):
+            return v.rstrip("/")
         if not v.startswith("https://"):
-            raise ValueError("Webhook URL must use HTTPS")
+            raise ValueError("Webhook URL must use HTTPS for production")
         return v.rstrip("/")
 
     @field_validator("response_templates")
@@ -130,12 +125,8 @@ class TelegramUser(BaseModel):
     is_bot: bool = Field(default=False)
     first_name: str = Field(min_length=1, description="User's first name")
     last_name: str | None = Field(default=None)
-    username: str | None = Field(
-        default=None, pattern=r"^[a-zA-Z0-9_]{5,32}$", description="Username without @"
-    )
-    language_code: str | None = Field(
-        default=None, pattern=r"^[a-z]{2}(-[A-Z]{2})?$", description="IETF language tag"
-    )
+    username: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_]{5,32}$", description="Username without @")
+    language_code: str | None = Field(default=None, pattern=r"^[a-z]{2}(-[A-Z]{2})?$", description="IETF language tag")
 
     @computed_field
     @property
@@ -223,34 +214,13 @@ class TelegramUpdate(BaseModel):
     @property
     def effective_message(self) -> TelegramMessage | None:
         """Get the effective message from any update type."""
-        return (
-            self.message
-            or self.edited_message
-            or self.channel_post
-            or self.edited_channel_post
-        )
-
-
-class LLMResponse(BaseModel):
-    """Structured LLM response model."""
-
-    response: str = Field(
-        min_length=1, max_length=200, description="Response message text"
-    )
-    tone: ResponseTone = Field(description="Response tone")
-    action_required: bool = Field(description="Whether follow-up is needed")
-    priority: Priority = Field(description="Message priority level")
-    confidence: float = Field(
-        default=0.8, ge=0.0, le=1.0, description="AI confidence in response"
-    )
+        return self.message or self.edited_message or self.channel_post or self.edited_channel_post
 
 
 class MessageLogEntry(BaseModel):
     """Comprehensive message log entry with validation."""
 
-    model_config = ConfigDict(
-        str_strip_whitespace=True, json_encoders={datetime: lambda dt: dt.isoformat()}
-    )
+    model_config = ConfigDict(str_strip_whitespace=True, json_encoders={datetime: lambda dt: dt.isoformat()})
 
     # Core identifiers
     timestamp: datetime = Field(default_factory=datetime.now)
@@ -265,14 +235,10 @@ class MessageLogEntry(BaseModel):
 
     # Message content
     message_text: str | None = Field(default=None, description="Message text content")
-    message_length: int = Field(
-        default=0, ge=0, description="Text length in characters"
-    )
+    message_length: int = Field(default=0, ge=0, description="Text length in characters")
 
     # Processing results
-    folder_detected: MessageFolder | None = Field(
-        default=None, description="Detected message folder/category"
-    )
+    folder_detected: MessageFolder | None = Field(default=None, description="Detected message folder/category")
     llm_response: str | None = Field(default=None, description="Generated LLM response")
     response_tone: ResponseTone | None = Field(default=None)
     response_priority: Priority | None = Field(default=None)
@@ -281,14 +247,6 @@ class MessageLogEntry(BaseModel):
 
     # Error tracking
     error_message: str | None = Field(default=None)
-
-    @field_validator("message_text")
-    @classmethod
-    def set_message_length(cls, v: str | None, info) -> str | None:
-        """Set message length based on text content."""
-        if v and "message_length" in info.data:
-            info.data["message_length"] = len(v)
-        return v
 
     @computed_field
     @property
@@ -308,9 +266,7 @@ class MessageLogEntry(BaseModel):
 class FolderDetector(BaseModel):
     """Enhanced folder detection with Pydantic validation."""
 
-    monitored_folders: set[MessageFolder] = Field(
-        description="Set of folders to monitor"
-    )
+    monitored_folders: set[MessageFolder] = Field(description="Set of folders to monitor")
     folder_keywords: dict[MessageFolder, set[str]] = Field(
         default_factory=lambda: {
             MessageFolder.IMPORTANT: {"important", "priority", "urgent"},
@@ -357,82 +313,20 @@ class MessageLogger(BaseModel):
         """Log message with structured validation."""
         try:
             # Validate entry before logging
-            entry.model_validate(entry.model_dump())
+            validated_entry = MessageLogEntry.model_validate(entry.model_dump())
 
             with open(self.log_file, "a", encoding="utf-8") as f:
-                json_data = entry.model_dump_json(exclude_none=True)
+                json_data = validated_entry.model_dump_json(exclude_none=True)
                 f.write(json_data + "\n")
 
-            logging.info(
-                f"Logged message {entry.message_id} in {entry.processing_duration}"
-            )
+            logging.info(f"Logged message {entry.message_id} in {entry.processing_duration}")
 
         except Exception as e:
             logging.error(f"Failed to log message: {e}")
 
 
-class LLMResponseGenerator(BaseModel):
-    """Enhanced LLM response generator with validation."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    provider: str = Field(description="LLM provider name")
-    model: str = Field(description="LLM model name")
-    max_tokens: int = Field(default=200, ge=50, le=1000)
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
-
-    async def generate_response(
-        self, message: TelegramMessage, folder: MessageFolder | None = None
-    ) -> LLMResponse | None:
-        """Generate validated LLM response."""
-        if not LLMRunner:
-            return None
-
-        try:
-            context = self._build_context_prompt(message, folder)
-
-            response = LLMRunner.call_structured(
-                provider=self.provider,
-                model=self.model,
-                prompt=context,
-                response_model=LLMResponse,
-            )
-
-            # Validate response
-            if isinstance(response, LLMResponse):
-                return response
-
-            return LLMResponse.model_validate(response)
-
-        except Exception as e:
-            logging.error(f"LLM generation failed: {e}")
-            return None
-
-    def _build_context_prompt(
-        self, message: TelegramMessage, folder: MessageFolder | None
-    ) -> str:
-        """Build structured context prompt."""
-        user_name = message.from_user.display_name if message.from_user else "User"
-
-        return f"""Generate a professional Telegram bot response.
-
-Context:
-- User: {user_name}
-- Chat: {message.chat.display_name} ({message.chat.type.value})
-- Category: {folder.value if folder else "general"}
-- Message: {message.message_text}
-
-Requirements:
-- Max 200 characters
-- Professional but appropriate tone
-- Acknowledge content appropriately
-- Match urgency to category
-
-Return JSON with: response, tone, action_required, priority, confidence"""
-
-
 class TelegramBotService(BaseModel):
-    """Enhanced bot service with comprehensive validation."""
+    """Enhanced bot service with agents integration."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -441,31 +335,35 @@ class TelegramBotService(BaseModel):
     http_client: httpx.AsyncClient = Field(description="HTTP client")
 
     folder_detector: FolderDetector = Field(description="Folder detection service")
-    llm_generator: LLMResponseGenerator = Field(description="LLM response service")
     message_logger: MessageLogger = Field(description="Message logging service")
 
+    # Agents template integration
+    telegram_template: Any = Field(description="Agents telegram template")
+
     def __init__(self, settings: TelegramBotConfig, **data):
-        # Initialize components with settings
-        # settings.model_rebuild()
+        # Initialize basic components
         bot = Bot(token=settings.telegram_token)
         http_client = httpx.AsyncClient()
-
         folder_detector = FolderDetector(monitored_folders=settings.monitored_folders)
-        llm_generator = LLMResponseGenerator(
+        message_logger = MessageLogger(log_file=settings.log_file)
+
+        # Initialize agents template with config coordination
+        from .telegram_template import create_telegram_template
+
+        telegram_template = create_telegram_template(
             provider=settings.llm_provider,
             model=settings.llm_model,
             max_tokens=settings.llm_max_tokens,
             temperature=settings.llm_temperature,
         )
-        message_logger = MessageLogger(log_file=settings.log_file)
 
         super().__init__(
             settings=settings,
             bot=bot,
             http_client=http_client,
             folder_detector=folder_detector,
-            llm_generator=llm_generator,
             message_logger=message_logger,
+            telegram_template=telegram_template,
             **data,
         )
 
@@ -477,7 +375,7 @@ class TelegramBotService(BaseModel):
 
     async def process_update(self, update_data: dict[str, Any]) -> None:
         """Process incoming update with validation."""
-        start_time = datetime.now()
+        start_time = time.time()
 
         try:
             update = TelegramUpdate.model_validate(update_data)
@@ -489,9 +387,7 @@ class TelegramBotService(BaseModel):
         except Exception as e:
             logging.error(f"Update processing failed: {e}")
 
-    async def _handle_message(
-        self, message: TelegramMessage, update_id: int, start_time: datetime
-    ) -> None:
+    async def _handle_message(self, message: TelegramMessage, update_id: int, start_time: float) -> None:
         """Handle individual message with comprehensive logging."""
         folder = self.folder_detector.detect_folder(message)
 
@@ -507,43 +403,65 @@ class TelegramBotService(BaseModel):
             folder_detected=folder,
         )
 
-        # Generate response for monitored folders
+        # Generate response for monitored folders using agents template
         if folder in self.settings.monitored_folders:
-            llm_response = await self.llm_generator.generate_response(message, folder)
+            try:
+                user_name = message.from_user.display_name if message.from_user else "User"
 
-            if llm_response:
-                await self.bot.send_message(
-                    chat_id=message.chat.id,
-                    text=llm_response.response,
-                    reply_to_message_id=message.message_id,
+                # Use agents template for LLM response
+                llm_response = self.telegram_template.process_telegram_message(
+                    message_text=message.message_text,
+                    user_name=user_name,
+                    chat_title=message.chat.display_name,
+                    folder=folder.value if folder else None,
                 )
 
-                log_entry.llm_response = llm_response.response
-                log_entry.response_tone = llm_response.tone
-                log_entry.response_priority = llm_response.priority
-                log_entry.auto_response_sent = True
-            else:
+                if llm_response:
+                    await self.bot.send_message(
+                        chat_id=message.chat.id,
+                        text=llm_response.response,
+                        reply_to_message_id=message.message_id,
+                    )
+
+                    log_entry.llm_response = llm_response.response
+                    log_entry.response_tone = ResponseTone(llm_response.tone)
+                    log_entry.response_priority = Priority(llm_response.priority)
+                    log_entry.auto_response_sent = True
+
+                    logging.info(f"LLM response sent: {llm_response.response[:50]}...")
+                else:
+                    # Fallback to template
+                    await self._send_template_response(message, folder, log_entry)
+
+            except Exception as e:
+                logging.error(f"LLM response failed: {e}")
                 # Fallback to template
-                template_key = (
-                    folder.value
-                    if folder.value in self.settings.response_templates
-                    else "default"
-                )
-                template_response = self.settings.response_templates[template_key]
-
-                await self.bot.send_message(
-                    chat_id=message.chat.id,
-                    text=template_response,
-                    reply_to_message_id=message.message_id,
-                )
-                log_entry.auto_response_sent = True
+                await self._send_template_response(message, folder, log_entry)
 
         # Calculate processing time
-        processing_time = datetime.now() - start_time
-        log_entry.processing_time_ms = int(processing_time.total_seconds() * 1000)
+        processing_time = time.time() - start_time
+        log_entry.processing_time_ms = int(processing_time * 1000)
 
         await self.message_logger.log_message(log_entry)
+
+    async def _send_template_response(
+        self, message: TelegramMessage, folder: MessageFolder | None, log_entry: MessageLogEntry
+    ) -> None:
+        """Send fallback template response."""
+        template_key = folder.value if folder and folder.value in self.settings.response_templates else "default"
+        template_response = self.settings.response_templates[template_key]
+
+        await self.bot.send_message(
+            chat_id=message.chat.id,
+            text=template_response,
+            reply_to_message_id=message.message_id,
+        )
+
+        log_entry.llm_response = template_response
+        log_entry.auto_response_sent = True
+        logging.info(f"Template response sent: {template_response}")
 
     async def shutdown(self) -> None:
         """Clean shutdown with resource cleanup."""
         await self.http_client.aclose()
+        logging.info("Bot service shutdown complete")
